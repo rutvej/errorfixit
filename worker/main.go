@@ -26,6 +26,7 @@ type ErrorLog struct {
 	Stacktrace string    `json:"stacktrace"`
 	Status     string    `json:"status"`
 	Resolution string    `json:"resolution"`
+	Count      int       `json:"count" gorm:"default:1"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 
@@ -98,14 +99,64 @@ func processJob(ctx context.Context, id uint) {
 	resolution := analyze(el.Message, el.Stacktrace)
 	el.Resolution = resolution
 	el.Status = "analyzed"
+	// increment count if this error already exists (for duplicates, this code would be adjusted when ingesting)
+	if el.Count == 0 {
+		el.Count = 1
+	}
 	db.Save(&el)
 	fmt.Println("analyzed", id)
+
+	// Attempt integrations
+	// 1) GitHub PR (best-effort)
+	if repo := os.Getenv("GITHUB_REPO"); repo != "" {
+		// try to locate a file matching message tokens
+		fname := ""
+		if parts := strings.Fields(el.Message); len(parts) > 0 {
+			fname = parts[0]
+		}
+		baseBranch := "main"
+		// generate patch via LLM by fetching repo file (use a filename fragment from the error message)
+		if path, err := findRepoFile(ctx, repo, baseBranch, fname); err == nil {
+			if patch, err := generatePatchUsingLLM(ctx, repo, baseBranch, path, resolution); err == nil {
+				prUrl, err := createGitHubPR(ctx, repo, "auto-fix-"+fmt.Sprint(id), "Auto fix for error", resolution, patch)
+				if err == nil {
+					fmt.Println("created pr:", prUrl)
+					_ = sendSlackNotification(ctx, "#errors", "Created PR: "+prUrl)
+				} else {
+					fmt.Println("github pr error:", err)
+				}
+			} else {
+				fmt.Println("generate patch error:", err)
+			}
+		} else {
+			fmt.Println("could not find repo file:", err)
+		}
+	}
+
+	// 2) Jira issue
+	if host := os.Getenv("JIRA_HOST"); host != "" {
+		issue, err := createJiraIssue(ctx, host, os.Getenv("JIRA_PROJECT"), "Error analyzed", resolution)
+		if err == nil {
+			fmt.Println("created jira:", issue)
+			_ = sendSlackNotification(ctx, "#errors", "Created Jira: "+issue)
+		} else {
+			fmt.Println("jira error:", err)
+		}
+	}
+
+	// 3) Slack notification for new analyzed error if configured
+	if os.Getenv("SLACK_TOKEN") != "" {
+		_ = sendSlackNotification(ctx, "#errors", fmt.Sprintf("Error %d analyzed: %s", el.ID, resolution))
+	}
 }
 
 func analyze(message, stack string) string {
 	prompt := fmt.Sprintf("You are an assistant that analyzes error logs.\nMessage:\n%s\n\nStacktrace:\n%s\n\nProvide a short analysis and suggested fix.", message, stack)
 
 	if oll := os.Getenv("OLLAMA_URL"); oll != "" {
+		if os.Getenv("OLLAMA_WAIT") != "0" {
+			_ = waitOllamaReady(oll, os.Getenv("OLLAMA_MODEL"), 60*time.Second)
+		}
 		var lastErr error
 		for i := 0; i < 3; i++ {
 			out, err := callOllama(oll, prompt)
@@ -138,19 +189,26 @@ func callOllama(baseURL, prompt string) (string, error) {
 	body["prompt"] = prompt
 	b, _ := json.Marshal(body)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// Use a dedicated HTTP client with timeouts to avoid hanging the worker
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	fmt.Println("callOllama: POST", url, "model=", body["model"])
+	resp, err := client.Do(req)
 	if err != nil {
+		fmt.Println("callOllama: http error:", err)
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		data, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("ollama error: %s", string(data))
+		fmt.Println("callOllama: non-200 status", resp.StatusCode, "body:", string(data))
+		return "", fmt.Errorf("ollama error: status %d: %s", resp.StatusCode, string(data))
 	}
 
 	// Ollama streams JSON chunks; accumulate "response" fields until done==true
@@ -161,6 +219,8 @@ func callOllama(baseURL, prompt string) (string, error) {
 		if line == "" {
 			continue
 		}
+		// debug: show raw line received
+		fmt.Println("callOllama: raw line:", line)
 		// remove optional "data: " prefix
 		if strings.HasPrefix(line, "data: ") {
 			line = strings.TrimPrefix(line, "data: ")
@@ -170,15 +230,19 @@ func callOllama(baseURL, prompt string) (string, error) {
 			parts = splitConcatenatedJSON(line)
 		}
 		for _, p := range parts {
-			var chunk map[string]interface{}
-			if err := json.Unmarshal([]byte(p), &chunk); err != nil {
-				// ignore parse errors and continue
-				continue
-			}
+				var chunk map[string]interface{}
+				if err := json.Unmarshal([]byte(p), &chunk); err != nil {
+					// log parse errors to help debugging streaming format
+					fmt.Println("callOllama: parse error:", err, "chunk:", p)
+					continue
+				}
 			if respPart, ok := chunk["response"].(string); ok {
 				bldr.WriteString(respPart)
+				// debug: show appended text
+				fmt.Println("callOllama: append response chunk:", respPart)
 			}
 			if done, ok := chunk["done"].(bool); ok && done {
+				fmt.Println("callOllama: chunk indicated done")
 				return strings.TrimSpace(bldr.String()), nil
 			}
 		}
@@ -242,4 +306,33 @@ func callOpenAI(apiKey, prompt string) (string, error) {
 		}
 	}
 	return string(data), nil
+}
+
+// waitOllamaReady polls the Ollama generate endpoint until it responds, or timeout.
+func waitOllamaReady(baseURL, model string, timeout time.Duration) error {
+	if model == "" {
+		model = os.Getenv("OLLAMA_MODEL")
+		if model == "" {
+			model = "llama2"
+		}
+	}
+	url := fmt.Sprintf("%s/api/generate", baseURL)
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		payload := map[string]interface{}{"model": model, "prompt": "ping", "max_tokens": 1}
+		b, _ := json.Marshal(payload)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		cancel()
+		if err == nil && resp != nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return nil
+			}
+		}
+		time.Sleep(2 * time.Second)
+	}
+	return fmt.Errorf("ollama did not become ready in %s", timeout)
 }

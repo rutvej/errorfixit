@@ -13,8 +13,8 @@ services:
 
   redis:
     image: redis:7
-  # Redis is internal to the compose network. Do not publish the port to the host
-  # to avoid conflicts with a host Redis instance. Services can reach it at redis:6379
+    # Redis is internal to the compose network. Do not publish the port to the host
+    # to avoid conflicts with a host Redis instance. Services can reach it at redis:6379
 
   backend:
     build: ./backend
@@ -24,6 +24,7 @@ services:
       PORT: '${PORT:-8080}'
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama2}
+      OLLAMA_WAIT: ${OLLAMA_WAIT:-0}
     ports:
       - '${BACKEND_PORT:-8080}:8080'
     depends_on:
@@ -37,6 +38,7 @@ services:
       REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama2}
+      OLLAMA_WAIT: ${OLLAMA_WAIT:-0}
     depends_on:
       - postgres
       - redis
@@ -45,6 +47,8 @@ services:
     image: ollama/ollama:latest
     # Ollama listens on 11434 by default. Expose the port so other services can reach it.
     restart: unless-stopped
+  # Do not publish the Ollama port to the host by default to avoid conflicts.
+  # Services on the compose network can reach it at ollama:11434.
 
   frontend:
     build: ./frontend
