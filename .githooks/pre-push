@@ -1,0 +1,20 @@
+#!/bin/bash
+# Simple pre-push hook to prevent pushing .env or other sensitive files
+set -e
+# Check for committed .env
+if git ls-files --error-unmatch .env > /dev/null 2>&1; then
+  echo "ERROR: .env is tracked. Remove it from the index before pushing: git rm --cached .env"
+  exit 1
+fi
+# Prevent large files (example > 5MB)
+max_bytes=$((5 * 1024 * 1024))
+for file in $(git diff --cached --name-only); do
+  if [ -f "$file" ]; then
+    size=$(wc -c <"$file")
+    if [ $size -gt $max_bytes ]; then
+      echo "ERROR: $file is larger than 5MB ($size bytes). Please remove large files before push."
+      exit 1
+    fi
+  fi
+done
+exit 0
