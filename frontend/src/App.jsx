@@ -70,11 +70,12 @@ export default function App(){
   const [jiraToken, setJiraToken] = useState(localStorage.getItem('jira_token')||'')
   const [lastUpdated, setLastUpdated] = useState(null)
 
-  const fetchLogs = useCallback(async () => {
+  const fetchLogs = useCallback(async (overrideToken) => {
     setLoading(true)
     setError(null)
     try {
-      const headers = token ? { Authorization: 'Bearer ' + token } : {}
+      const t = overrideToken !== undefined ? overrideToken : token
+      const headers = t ? { Authorization: 'Bearer ' + t } : {}
       const res = await fetch(backend + '/logs', { headers })
       if (res.status === 401) { setToken(''); localStorage.removeItem('token'); setView('login'); return }
       if (!res.ok) throw new Error('Failed to fetch logs')
@@ -155,7 +156,7 @@ export default function App(){
     try {
       const res = await fetch(backend + '/auth/login', {method: 'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username,password})})
       const j = await res.json()
-  if (j.token) { setToken(j.token); localStorage.setItem('token', j.token); setView('dashboard'); await fetchLogs() }
+  if (j.token) { setToken(j.token); localStorage.setItem('token', j.token); setView('dashboard'); await fetchLogs(j.token) }
     } catch (e){ setError(e.message) }
     setLoading(false)
   }
@@ -165,7 +166,7 @@ export default function App(){
     try {
       const res = await fetch(backend + '/auth/register', {method: 'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username,password})})
       const j = await res.json()
-      if (j.token) { setToken(j.token); localStorage.setItem('token', j.token); setView('dashboard') }
+  if (j.token) { setToken(j.token); localStorage.setItem('token', j.token); setView('dashboard'); await fetchLogs(j.token) }
     } catch (e){ setError(e.message) }
     setLoading(false)
   }
@@ -232,7 +233,7 @@ export default function App(){
         {view === 'login' && (
           <div className="card" style={{maxWidth:420,margin:'12px auto'}}>
             <h3 style={{marginTop:0}}>Sign in to ErrorFix</h3>
-            <LoginForm onLogin={doLogin} loading={loading} />
+            <LoginForm onLogin={onLogin} loading={loading} />
             <div style={{marginTop:12,fontSize:13,color:'var(--muted)'}}>
               Don't have an account? <button className="btn" onClick={()=>setView('register')}>Register</button>
             </div>
