@@ -1,7 +1,13 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import LoginForm from './LoginForm'
 import RegisterForm from './RegisterForm'
+import Settings from './Settings'
 import './styles.css'
+
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
+import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 
 const backend = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8090'
 
@@ -49,7 +55,52 @@ function LogCard({log, onFix}){
       <div className="card-body">
         <button className="link" onClick={()=>setOpen(!open)}>{open ? 'Hide' : 'Show'} stacktrace</button>
         {open && <pre className="stack">{log.stacktrace}</pre>}
-        <div className="resolution"><strong>Resolution:</strong> {log.resolution || <em>None</em>}</div>
+
+        {/* ---- improved resolution renderer (markdown + code + copy) ---- */}
+        <div className="resolution">
+          <strong>Resolution:</strong>{' '}
+          {log.resolution ? (
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                code({ node, inline, className, children, ...props }) {
+                  const match = /language-(\w+)/.exec(className || '')
+                  if (!inline) {
+                    return (
+                      <div className="code-block">
+                        <button
+                          className="copy-btn"
+                          onClick={() => navigator.clipboard.writeText(String(children).trim())}
+                          type="button"
+                        >
+                          Copy
+                        </button>
+                        <SyntaxHighlighter
+                          style={oneDark}
+                          language={match ? match[1] : undefined}
+                          PreTag="div"
+                          {...props}
+                        >
+                          {String(children).replace(/\n$/, '')}
+                        </SyntaxHighlighter>
+                      </div>
+                    )
+                  }
+                  return (
+                    <code className="inline-code" {...props}>
+                      {children}
+                    </code>
+                  )
+                },
+              }}
+            >
+              {parseResolution(log.resolution)}
+            </ReactMarkdown>
+          ) : (
+            <em>None</em>
+          )}
+        </div>
+        {/* ---------------------------------------------------------------- */}
       </div>
       <div className="card-footer">
         <button className="btn" onClick={()=>onFix(log.id)}>Fix Error</button>
@@ -99,7 +150,7 @@ export default function App(){
     setLoading(true)
     setError(null)
     try {
-  await fetch(backend + '/log', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({message:'sample error', stacktrace:'stack here'})})
+      await fetch(backend + '/log', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({message:'sample error', stacktrace:'stack here'})})
       await fetchLogs()
     } catch (e){ setError(e.message) }
     setLoading(false)
@@ -122,9 +173,9 @@ export default function App(){
     setLoading(true)
     setError(null)
     try {
-  const h = token ? { Authorization: 'Bearer ' + token } : {}
-  const res = await fetch(backend + '/fix/' + id, {method: 'POST', headers: h})
-  if (res.status === 401) { setToken(''); localStorage.removeItem('token'); setView('login'); return }
+      const h = token ? { Authorization: 'Bearer ' + token } : {}
+      const res = await fetch(backend + '/fix/' + id, {method: 'POST', headers: h})
+      if (res.status === 401) { setToken(''); localStorage.removeItem('token'); setView('login'); return }
       await fetchLogs()
     } catch (e){ setError(e.message) }
     setLoading(false)
@@ -133,9 +184,9 @@ export default function App(){
   const doDelete = async (id) => {
     setLoading(true)
     try {
-  const h = token ? { Authorization: 'Bearer ' + token } : {}
-  const res = await fetch(backend + '/logs/' + id, {method: 'DELETE', headers: h})
-  if (res.status === 401) { setToken(''); localStorage.removeItem('token'); setView('login'); return }
+      const h = token ? { Authorization: 'Bearer ' + token } : {}
+      const res = await fetch(backend + '/logs/' + id, {method: 'DELETE', headers: h})
+      if (res.status === 401) { setToken(''); localStorage.removeItem('token'); setView('login'); return }
       await fetchLogs()
     } catch (e) { setError(e.message) }
     setLoading(false)
@@ -156,7 +207,7 @@ export default function App(){
     try {
       const res = await fetch(backend + '/auth/login', {method: 'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username,password})})
       const j = await res.json()
-  if (j.token) { setToken(j.token); localStorage.setItem('token', j.token); setView('dashboard'); await fetchLogs(j.token) }
+      if (j.token) { setToken(j.token); localStorage.setItem('token', j.token); setView('dashboard'); await fetchLogs(j.token) }
     } catch (e){ setError(e.message) }
     setLoading(false)
   }
@@ -166,15 +217,15 @@ export default function App(){
     try {
       const res = await fetch(backend + '/auth/register', {method: 'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username,password})})
       const j = await res.json()
-  if (j.token) { setToken(j.token); localStorage.setItem('token', j.token); setView('dashboard'); await fetchLogs(j.token) }
+      if (j.token) { setToken(j.token); localStorage.setItem('token', j.token); setView('dashboard'); await fetchLogs(j.token) }
     } catch (e){ setError(e.message) }
     setLoading(false)
   }
 
   const onLogin = async (username, password) => {
-  await doLogin(username, password)
-  // navigate to dashboard on success
-  if (localStorage.getItem('token')) setView('dashboard')
+    await doLogin(username, password)
+    // navigate to dashboard on success
+    if (localStorage.getItem('token')) setView('dashboard')
   }
 
   const showLogin = () => setView('login')
@@ -251,45 +302,16 @@ export default function App(){
         )}
 
         {view === 'settings' && (
-          <div className="card">
-            {!token ? (
-              <div style={{padding:16}}>
-                <h3>Settings</h3>
-                <p>You must be logged in to view or edit settings.</p>
-                <div style={{textAlign:'right'}}><button className="btn primary" onClick={()=>setView('login')}>Login</button></div>
-              </div>
-            ) : (
-              <div>
-                <h3>Settings</h3>
-                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12}}>
-                  <div>
-                    <label style={{fontSize:13,color:'var(--muted)'}}>GitHub token</label>
-                    <input placeholder="Personal access token" style={{width:'100%'}} value={githubToken} onChange={e=>setGithubToken(e.target.value)} />
-                  </div>
-                  <div>
-                    <label style={{fontSize:13,color:'var(--muted)'}}>Jira token</label>
-                    <input placeholder="Jira API token" style={{width:'100%'}} value={jiraToken} onChange={e=>setJiraToken(e.target.value)} />
-                  </div>
-                </div>
-                <div style={{marginTop:12}}>
-                  <label style={{fontSize:13,color:'var(--muted)'}}>Prompt customization</label>
-                  <textarea value={prompt} onChange={e=>setPrompt(e.target.value)} style={{width:'100%',height:120,marginTop:6}} />
-                </div>
-                <div style={{display:'flex',gap:8,alignItems:'center',marginTop:8}}>
-                  <label style={{fontSize:13,color:'var(--muted)'}}><input type="checkbox" style={{marginRight:8}} /> Enable GitHub PR auto-create</label>
-                  <label style={{fontSize:13,color:'var(--muted)'}}><input type="checkbox" style={{marginRight:8}} /> Dry-run (preview only)</label>
-                </div>
-                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginTop:12}}>
-                  <div style={{color:'var(--muted)',fontSize:13}}>Settings are saved per-account.</div>
-                  <div>
-                    <button className="btn" onClick={()=>{ /* reset local */ setGithubToken(''); setJiraToken(''); setPrompt(''); localStorage.removeItem('github_token'); localStorage.removeItem('jira_token'); localStorage.removeItem('prompt'); }}>Reset</button>
-                    <button className="btn primary" style={{marginLeft:8}} onClick={()=>saveSettings({ prompt, github_token: githubToken, jira_token: jiraToken })}>Save Settings</button>
-                  </div>
-                </div>
-                {loading ? <div style={{marginTop:8}} className="center">Saving... </div> : null}
-              </div>
-            )}
-          </div>
+          <Settings
+            githubToken={githubToken}
+            setGithubToken={setGithubToken}
+            jiraToken={jiraToken}
+            setJiraToken={setJiraToken}
+            prompt={prompt}
+            setPrompt={setPrompt}
+            loading={loading}
+            saveSettings={saveSettings}
+          />
         )}
 
   {loading && <div className="center"><Spinner/></div>}

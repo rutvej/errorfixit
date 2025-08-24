@@ -49,6 +49,8 @@ services:
     restart: unless-stopped
   # Do not publish the Ollama port to the host by default to avoid conflicts.
   # Services on the compose network can reach it at ollama:11434.
+    volumes:
+      - ollama-data:/data 
 
   frontend:
     build: ./frontend
@@ -58,6 +60,10 @@ services:
       - '${FRONTEND_PORT:-3000}:5173'
     depends_on:
       - backend
+    volumes:
+      - frontend-data:/data
 
 volumes:
   pgdata:
+  ollama-data:
+  frontend-data:

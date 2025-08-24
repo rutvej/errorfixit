@@ -37,3 +37,36 @@ body{font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,'Helvetica Neue',
 .login-form label { color: var(--muted); font-size:13px }
 .login-form .btn { margin-left:8px }
 .card h3 { margin:0 0 8px 0 }
+.settings-card {
+  max-width: 600px;
+  margin: 20px auto;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 12px;
+}
+
+.form-group label {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.form-check {
+  margin: 8px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.form-check input {
+  margin-right: 6px;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}

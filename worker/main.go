@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"errors"
 
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/postgres"
@@ -191,9 +191,9 @@ func callOllama(baseURL, prompt string) (string, error) {
 
 	// Use a dedicated HTTP client with timeouts to avoid hanging the worker
 	client := &http.Client{
-		Timeout: 60 * time.Second,
+		Timeout: 360 * time.Second,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(),3 * time.Minute)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
@@ -211,46 +211,25 @@ func callOllama(baseURL, prompt string) (string, error) {
 		return "", fmt.Errorf("ollama error: status %d: %s", resp.StatusCode, string(data))
 	}
 
-	// Ollama streams JSON chunks; accumulate "response" fields until done==true
-	scanner := bufio.NewScanner(resp.Body)
+		// Ollama streams JSON objects; decode incrementally
+
+	dec := json.NewDecoder(resp.Body)
 	var bldr strings.Builder
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		// debug: show raw line received
-		fmt.Println("callOllama: raw line:", line)
-		// remove optional "data: " prefix
-		if strings.HasPrefix(line, "data: ") {
-			line = strings.TrimPrefix(line, "data: ")
-		}
-		parts := []string{line}
-		if strings.Contains(line, "}{") {
-			parts = splitConcatenatedJSON(line)
-		}
-		for _, p := range parts {
-				var chunk map[string]interface{}
-				if err := json.Unmarshal([]byte(p), &chunk); err != nil {
-					// log parse errors to help debugging streaming format
-					fmt.Println("callOllama: parse error:", err, "chunk:", p)
-					continue
-				}
-			if respPart, ok := chunk["response"].(string); ok {
-				bldr.WriteString(respPart)
-				// debug: show appended text
-				fmt.Println("callOllama: append response chunk:", respPart)
+	for {
+		var chunk map[string]interface{}
+		if err := dec.Decode(&chunk); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
 			}
-			if done, ok := chunk["done"].(bool); ok && done {
-				fmt.Println("callOllama: chunk indicated done")
-				return strings.TrimSpace(bldr.String()), nil
-			}
+			return "", err
+		}
+		if respPart, ok := chunk["response"].(string); ok {
+			bldr.WriteString(respPart)
+		}
+		if done, ok := chunk["done"].(bool); ok && done {
+			return strings.TrimSpace(bldr.String()), nil
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	// stream ended without explicit done
 	return strings.TrimSpace(bldr.String()), nil
 }
 
